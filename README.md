@@ -70,7 +70,7 @@ jobs:
       # tag-moved attacks). The `# v<version>` comment is what humans
       # read; the SHA is what GitHub resolves. This line is auto-bumped
       # by `.github/workflows/release-bump-readme.yml` on every release.
-      - uses: langfuse/experiment-action@830ce5fa482d8e148cc141664f437c963ed1603f # v1.0.9
+      - uses: langfuse/experiment-action@f3396799eb1650411ed1cf813ca80eeb56645d92 # v1.0.14
         with:
           langfuse_public_key: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           langfuse_secret_key: ${{ secrets.LANGFUSE_SECRET_KEY }}
@@ -99,7 +99,7 @@ drop `actions/setup-node`, TS-only projects can drop `actions/setup-python`.
 | `should_fail_on_script_error`  | no       | `true`                       | Fail CI when an experiment script crashes or raises a non-regression error.                                                                                                               |
 | `should_comment_on_pr`         | no       | `true`                       | Post the result as a PR comment.                                                                                                                                                          |
 | `python_sdk_version`           | no       | `4.6.0`                      | Python SDK version to install via `pip` (for `.py` experiments).                                                                                                                          |
-| `js_sdk_version`               | no       | `5.3.0`                      | JS SDK version (`@langfuse/client`) to install via `npm` (for `.ts`/`.js`/`.mjs`/`.cjs` experiments).                                                                                     |
+| `js_sdk_version`               | no       | `6.1.1`                      | JS SDK version (`@langfuse/client`, `@langfuse/tracing`, `@langfuse/otel`) to install via `npm` (for `.ts`/`.js`/`.mjs`/`.cjs` experiments).                                              |
 | `should_skip_sdk_installation` | no       | `false`                      | Skip automatic SDK installation and use the ambient Python/Node environment.                                                                                                              |
 | `github_token`                 | no       |                              | Token used to post the PR comment. Pass `${{ github.token }}` and grant `pull-requests: write` (and `actions: read` for job-level "View run" links + telling parallel matrix legs apart). |
 
@@ -121,28 +121,36 @@ metadata. Use the access patterns from the [Langfuse experiments
 docs][docs-experiments] — iterate `run_evaluations` / `runEvaluations` to find
 the score you want to gate on.
 
+These examples use the task and evaluators from the [Python](tests/fixtures/e2e/experiment.py)
+and [TypeScript](tests/fixtures/e2e/experiment.ts) fixtures. An `avg_accuracy` below
+0.9, including zero, triggers a regression. A missing or non-finite score is a
+script error because the threshold cannot be evaluated.
+
 [docs-experiments]: https://langfuse.com/docs/evaluation/experiments/experiments-via-sdk#basic-usage
 
 #### Python
 
 ```python
+from math import isfinite
+
 from langfuse import RegressionError, RunnerContext
 
 
 def experiment(context: RunnerContext):
     result = context.run_experiment(
         name="My experiment",
-        task=my_task,
-        evaluators=[my_evaluator],
+        task=uppercase_task,
+        evaluators=[exact_match],
         run_evaluators=[avg_accuracy],
     )
 
-    avg_accuracy = next(
-        evaluation.value
-        for evaluation in result.run_evaluations
-        if evaluation.name == "avg_accuracy"
+    score = next(
+        (e.value for e in result.run_evaluations if e.name == "avg_accuracy"),
+        None,
     )
-    if avg_accuracy < 0.9:
+    if type(score) not in (int, float) or not isfinite(score):
+        raise ValueError("Expected a finite avg_accuracy score")
+    if score < 0.9:
         raise RegressionError(result=result)
 
     return result
@@ -156,15 +164,16 @@ import { RegressionError, type RunnerContext } from "@langfuse/client";
 export async function experiment(context: RunnerContext) {
   const result = await context.runExperiment({
     name: "My experiment",
-    task: myTask,
-    evaluators: [myEvaluator],
+    task: uppercaseTask,
+    evaluators: [exactMatch],
     runEvaluators: [avgAccuracy],
   });
 
-  const avgAccuracy =
-    (result.runEvaluations.find((e) => e.name === "avg_accuracy")?.value as number | undefined) ??
-    0;
-  if (avgAccuracy < 0.9) {
+  const score = result.runEvaluations.find((e) => e.name === "avg_accuracy")?.value;
+  if (typeof score !== "number" || !Number.isFinite(score)) {
+    throw new Error("Expected a finite avg_accuracy score");
+  }
+  if (score < 0.9) {
     throw new RegressionError({ result });
   }
 
@@ -173,14 +182,15 @@ export async function experiment(context: RunnerContext) {
 ```
 
 The action serializes the returned value to JSON and exposes it through the
-`result_json` output. If the function raises, the error is captured and the
+`result_json` output. Non-finite numeric values (NaN and infinities) are
+reported as `null`. If the function raises, the error is captured and the
 CI job fails depending on `should_fail_on_regression` /
 `should_fail_on_script_error`.
 
 ### Consuming the result in later steps
 
 ```yaml
-- uses: langfuse/experiment-action@830ce5fa482d8e148cc141664f437c963ed1603f # v1.0.9
+- uses: langfuse/experiment-action@f3396799eb1650411ed1cf813ca80eeb56645d92 # v1.0.14
   id: experiment
   with: # ...
 
@@ -245,7 +255,7 @@ you'd rather honour than reinstall against the action's default SDK versions.
 
 - run: pip install -r requirements.txt # must include `langfuse`
 
-- uses: langfuse/experiment-action@830ce5fa482d8e148cc141664f437c963ed1603f # v1.0.9
+- uses: langfuse/experiment-action@f3396799eb1650411ed1cf813ca80eeb56645d92 # v1.0.14
   with:
     experiment_path: experiments/
     should_skip_sdk_installation: "true"
@@ -270,7 +280,7 @@ The action needs `@langfuse/client`, `@langfuse/tracing`, `@langfuse/otel`,
 
 - run: npm ci # or `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`
 
-- uses: langfuse/experiment-action@830ce5fa482d8e148cc141664f437c963ed1603f # v1.0.9
+- uses: langfuse/experiment-action@f3396799eb1650411ed1cf813ca80eeb56645d92 # v1.0.14
   with:
     experiment_path: experiments/
     should_skip_sdk_installation: "true"
@@ -288,7 +298,7 @@ Set them as env vars on the action step — the experiment subprocess
 inherits the parent process's environment.
 
 ```yaml
-- uses: langfuse/experiment-action@830ce5fa482d8e148cc141664f437c963ed1603f # v1.0.9
+- uses: langfuse/experiment-action@f3396799eb1650411ed1cf813ca80eeb56645d92 # v1.0.14
   env:
     OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -306,7 +316,7 @@ Yes, for each runtime independently:
 
 ```yaml
 python_sdk_version: "4.1.2"
-js_sdk_version: "5.0.0-rc.3"
+js_sdk_version: "6.1.1"
 ```
 
 If a version is already installed and matches, the action skips the install.

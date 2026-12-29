@@ -25,6 +25,7 @@ import asyncio
 import importlib.util
 import inspect
 import json
+import math
 import os
 import sys
 import traceback
@@ -79,7 +80,10 @@ class Status:
 
 def _serialize(value: Any) -> Any:
     """Best-effort serialization of the user's ExperimentResult."""
-    if value is None or isinstance(value, (bool, int, float, str)):
+    # Match JSON.stringify in the Node runner: JSON has no NaN or Infinity.
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, (list, tuple)):
         return [_serialize(v) for v in value]
@@ -111,7 +115,7 @@ def _write_status(status_file: Path, status: Status) -> None:
 
 
 def _write_result(result_file: Path, value: Any) -> None:
-    result_file.write_text(json.dumps(_serialize(value)), encoding="utf-8")
+    result_file.write_text(json.dumps(_serialize(value), allow_nan=False), encoding="utf-8")
 
 
 async def _await(awaitable: Any) -> Any:
@@ -203,7 +207,14 @@ def _load_user_module(script_path: Path) -> Any:
     script_dir = str(script_path.resolve().parent)
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
-    spec.loader.exec_module(module)
+    # Match normal imports: decorators such as dataclasses can look up
+    # the defining module while its code is still executing.
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 
